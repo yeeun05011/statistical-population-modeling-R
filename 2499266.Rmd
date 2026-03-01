@@ -1,0 +1,242 @@
+---
+output:
+  pdf_document: default
+  html_document: default
+---
+g---
+title: "recapturing"
+output: pdf_document
+date: "2025-12-27"
+---
+
+# Setup and make sure the required packages are installed
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+
+if (!requireNamespace("here", quietly = TRUE)) {
+  install.packages("here")
+}
+library(here)
+pkgs <- c("dplyr", "ggplot2", "Rcapture")
+
+for (p in pkgs) {
+  if (!requireNamespace(p, quietly = TRUE)) {
+    install.packages(p)
+  }
+  library(p, character.only = TRUE)
+}
+
+getwd()
+```
+# Section 1
+
+## Prepare the raw data
+
+```{r, echo=TRUE}
+x <- as.data.frame(hare) # Turn into a data frame
+head(x)
+# Section 1.1) Identify animals caught on the 2nd capture but not on subsequent occasions 
+# Filter for c2 == 1 and all later captures (c3 to c6) == 0
+caught_2nd_only <- x %>% 
+  filter(c2 == 1, c3 == 0, c4 == 0, c5 == 0, c6 == 0)
+
+# result
+print(caught_2nd_only)
+
+# Section 1.2) number of observed animals
+n_obs <- nrow(x)
+print(paste("Observed animals (n_obs):", n_obs))
+```
+#1.1 Result: By filtering the dataset for $c2=1$ and $c3=c4=c5=c6=0$, the specific animals caught only during the second session are identified as those with indices 35, 36, 37, 38, 39, and 40.
+
+```{r}
+knitr::include_graphics("section1.png")
+```
+
+```{r}
+knitr::include_graphics("section2.png")
+```
+```{r}
+knitr::include_graphics("section3-1.png")
+```
+
+```{r}
+knitr::include_graphics("section3-2.png")
+```
+
+# Create a function taking in a fitted model and returning $\hat{N}$ and its $95\%$ confidence interval
+
+```{r}
+# Create a function to estimate population size N and 95% CI
+estim_pop_size <- function(model, n_obs) {
+
+  intercept_val <- summary(model)$coefficients[1, 1]
+  intercept_se  <- summary(model)$coefficients[1, 2]
+  
+  lambda_0 <- exp(intercept_val)
+  n_hat <- n_obs + lambda_0
+
+  # 95% Confidence Interval calculation based on the SE of the intercept
+  # Using the Delta method or SE of the log-linear predictor
+  lower_n <- n_obs + exp(intercept_val - 1.96 * intercept_se)
+  upper_n <- n_obs + exp(intercept_val + 1.96 * intercept_se)
+  
+  return(data.frame(Estimate = n_hat, Lower = lower_n, Upper = upper_n))
+}
+
+```
+
+# M0: Agregate the data and fit naively, forgetting the zero counts and assuming $\beta_0$ constant
+
+```{r}
+# section 4.1.2
+# y0 contains counts only for observed capture histories found in 'x'.
+# Histories with zero observations are omitted here, which is why y0 cannot be used directly to estimate N (Question 4.1.2)
+y0 = x %>% group_by_all() %>% count(name = "count") # Check what this is doing
+head(y0)
+
+# Fit model m0 using y0 as required by Question 4.2.3
+m0 <- glm(count ~ c1 + c2 + c3 + c4 + c5 + c6, 
+          family = poisson(), 
+          data = y0)
+
+# Display results for m0
+summary(m0)
+
+# Estimate N for m0 (n_obs = 68)
+results_m0 <- estim_pop_size(m0, 68)
+print(results_m0)
+
+```
+
+# Formatting data further
+
+```{r,message=FALSE}
+idx <- expand.grid(c1=0:1, c2=0:1, c3=0:1, c4=0:1, c5=0:1, c6=0:1) # Try to understand this!
+keys<-as.data.frame(idx)
+df_counts <- x %>%
+  count(c1,c2,c3,c4,c5,c6, name = "count")
+y=keys %>%
+  left_join(df_counts, by = c("c1","c2","c3","c4","c5","c6")) %>%
+  mutate(count = coalesce(count, 0L))
+```
+
+# M1: Fit the correct data (excluding $h=0$) with a constant $\beta_0$
+
+```{r}
+# Filter out the (0,0,0,0,0,0) case if it exists in 'y' to follow m1 definition
+y_m1 <- y %>% filter(!(c1==0 & c2==0 & c3==0 & c4==0 & c5==0 & c6==0))
+
+# Fit GLM with constant beta_0 (modeled as count ~ captures)
+m1 <- glm(count ~ c1 + c2 + c3 + c4 + c5 + c6, 
+          family = poisson(), 
+          data = y_m1)
+
+# Print summary to check coefficients
+summary(m1)
+
+# Run the estimation function (n_obs is 68 as per handout)
+n_obs_total <- 68 
+results_m1 <- estim_pop_size(m1, n_obs_total)
+print(results_m1)
+```
+
+
+# M2: What happens if we include $h=0$ and associate a count of $0$, with $\beta_0$ constant 
+
+```{r}
+# Section 4.2.2
+# include the unobserved history (h=0) with a count of 0.
+# This uses the full 'y' dataframe prepared earlier.
+
+m2 <- glm(count ~ c1 + c2 + c3 + c4 + c5 + c6, 
+          family = poisson(), 
+          data = y)
+
+# Compare M2 summary with M1
+summary(m2)
+
+# Estimate N for M2 to see if there's a significant difference
+results_m2 <- estim_pop_size(m2, 68)
+print(results_m2)
+```
+## 4.2.2 interpretation: 
+The estimate from $m_2$ ($\hat{N} \approx 72.7$) is very similar to $m_1$ ($\hat{N} \approx 75.1$). This shows that manually setting $y(0)=0$ has little effect on the Poisson MLE since the likelihood essentially focuses on observed counts. 
+
+# M3: 
+
+```{r}
+# Section 4.2.4) Add bar{h} to the data frame
+y$barh<- y$c1 + y$c2 + y$c3 + y$c4 + y$c5 + y$c6
+y$barh <-factor(y$barh)
+
+# Create y_m3 by filtering y (this ensures 'barh' is carried over)
+# Exclude the unobserved history (h=0) for the model 
+y_m3 <- y %>% filter(!(c1 == 0 & c2 == 0 & c3 == 0 & c4 == 0 & c5 == 0 & c6 == 0))
+
+# fit the GLM model m3 
+# This model allows the intercept to vary based on the total number of captures
+m3 <- glm(count ~ barh, 
+          family = poisson(), 
+          data = y_m3)
+
+# Check the summary and estimate N 
+summary(m3)
+
+# Use the previously defined function with n_obs = 68 [cite: 50, 122]
+results_m3 <- estim_pop_size(m3, 68)
+print(results_m3)
+
+results_4_3 <- data.frame()
+
+# 4.remove Capture data, Compute AIC
+for (i in 1:6) {
+  # Select capture columns up to i
+  cols_i <- paste0("c", 1:i)
+  
+  # Prepare data for i occasions
+  y_sub <- y %>%
+    filter(if_any(all_of(cols_i), ~ . == 1)) %>%
+    group_by(across(all_of(cols_i))) %>%
+    summarise(count = sum(count), .groups = 'drop')
+  
+  # Dynamic formula: count ~ c1 + ... + ci
+  form_i <- as.formula(paste("count ~", paste(cols_i, collapse = "+")))
+  m_i <- glm(form_i, family = poisson(), data = y_sub)
+  
+  # Current observed count
+  n_obs_i <- sum(y_sub$count)
+  
+  # Estimate using intercept
+  est_i <- estim_pop_size(m_i, n_obs_i)
+  results_4_3 <- rbind(results_4_3, 
+                       data.frame(Occasions = i, 
+                                  N_hat = est_i$Estimate, 
+                                  Lower = est_i$Lower, 
+                                  Upper = est_i$Upper, 
+                                  AIC = AIC(m_i)))
+}
+
+# N_hat Estimates Plot
+ggplot(results_4_3, aes(x = Occasions, y = N_hat)) +
+  geom_line(color = "blue") + 
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = Lower, ymax = Upper), width = 0.2) +
+  labs(title = "N_hat Estimates with 95% CI (1 to 6 Captures)",
+       x = "Number of Captures", y = "Estimated Population (N)") +
+  theme_bw()
+
+ggplot(results_4_3, aes(x = Occasions, y = AIC)) +
+  geom_line(color = "red") + 
+  geom_point(size = 3) +
+  labs(title = "AIC Values by Number of Captures",
+       x = "Number of Captures", y = "AIC Score") +
+  theme_bw()
+```
+# 4.3.2 Conclusion: While the AIC increases with more capture occasions, the 95% confidence intervals for $\hat{N}$ become noticeably narrower. This demonstrates that increasing capture data significantly improves the precision of the population estimate. 
+
+`
+
+
